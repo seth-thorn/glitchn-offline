@@ -11,8 +11,10 @@ Usage:  python3 build/fetch-site.py [--fingerprint-only]
 import concurrent.futures
 import os
 import hashlib
+import io
 import shutil
 import sys
+import tarfile
 import time
 import urllib.parse
 import urllib.request
@@ -49,8 +51,17 @@ def main():
     if OUT.exists():
         shutil.rmtree(OUT)
 
+    # Pages, scripts and lesson data come in one archive, exactly as built: Cloudflare can rewrite
+    # pages on the way out (it hides email addresses, for example), but not an archive.
+    OUT.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(get(SITE_URL + "offline-text.tar.gz")), mode="r:gz") as tar:
+        tar.extractall(OUT, filter="data")
+
     def fetch(entry):
         digest, path = entry
+        dest = OUT / path
+        if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == digest:
+            return dest.stat().st_size
         data = get(SITE_URL + urllib.parse.quote(path))
         if hashlib.sha256(data).hexdigest() != digest:
             raise RuntimeError(f"{path}: fingerprint does not match (the site may be mid-deploy; try again)")
