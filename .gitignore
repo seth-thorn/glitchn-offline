@@ -1,0 +1,4 @@
+_site/
+_offline/
+*.zim
+__pycache__/

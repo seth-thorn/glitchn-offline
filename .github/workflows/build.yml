@@ -1,0 +1,82 @@
+# Rebuilds glitchn.zim from the live glitchn.net and posts it as the newest release.
+# The download button on glitchn.net/offline/ always points at
+#   https://github.com/seth-thorn/glitchn-offline/releases/latest/download/glitchn.zim
+# Runs every day, but only builds when the site has changed. Run it by hand from the
+# Actions tab ("Build glitchn.zim" > "Run workflow") to rebuild right away.
+name: Build glitchn.zim
+
+on:
+  schedule:
+    - cron: '17 10 * * *'   # 3:17 a.m. in Phoenix
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if the site has not changed'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['build/**', '.github/workflows/build.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-zim
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Has the site changed?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(python3 build/fetch-site.py --fingerprint-only)
+          last=$(gh release view --repo "$GITHUB_REPOSITORY" --json body --jq .body 2>/dev/null | sed -n 's/.*site-fingerprint: \([0-9a-f]*\).*/\1/p' || true)
+          echo "fingerprint=$now" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.force }}" = "true" ] || [ "$now" != "$last" ]; then
+            echo "build=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=no" >> "$GITHUB_OUTPUT"; echo "No change since the last release."
+          fi
+
+      - name: Download the site
+        if: steps.check.outputs.build == 'yes'
+        run: python3 build/fetch-site.py
+
+      - name: Build glitchn.zim
+        if: steps.check.outputs.build == 'yes'
+        run: |
+          pip install libzim
+          python3 build/build-zim.py
+
+      - name: Publish the release
+        if: steps.check.outputs.build == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FP: ${{ steps.check.outputs.fingerprint }}
+        run: |
+          TAG="v$(date -u +%Y.%m.%d)-${FP:0:7}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          SIZE=$(du -m glitchn.zim | cut -f1)
+          gh release create "$TAG" glitchn.zim --repo "$GITHUB_REPOSITORY" --latest \
+            --title "Glitch'n offline, $(TZ=America/Phoenix date '+%B %-d, %Y')" \
+            --notes "The whole glitchn.net site in one file (${SIZE} MB). Open it with the free Kiwix app: https://www.kiwix.org/
+
+          How to use it: https://www.glitchn.net/offline/
+
+          site-fingerprint: ${FP}"
+          # Keep the five newest releases; delete older ones.
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[5:][].tagName' |
+            while read -r old; do gh release delete "$old" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag; done
